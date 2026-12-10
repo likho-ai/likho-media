@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+// FileTimeout is the longest a worker spends on one file. ClaimTimeout must be longer, or a
+// file still being converted is claimed by a second worker.
+const FileTimeout = 15 * time.Minute
+
 // DevLinkSecret signs links on a developer's machine. It is refused in production.
 const DevLinkSecret = "likho-dev-link-secret" //nolint:gosec // a development default, refused in production
 
@@ -55,6 +59,7 @@ type Config struct {
 	// MaxAttempts is how often a conversion is tried when a dependency fails, before giving up.
 	MaxAttempts int
 	// ClaimTimeout is how long a worker may hold a file before another worker may take it.
+	// It is longer than FileTimeout.
 	ClaimTimeout time.Duration
 	FFmpegPath   string
 	FFprobePath  string
@@ -108,7 +113,7 @@ func Load() (Config, error) {
 		MaxUploadMB:        int64(number("MAX_UPLOAD_MB", 500)),
 		Workers:            number("WORKERS", 2),
 		MaxAttempts:        number("MAX_ATTEMPTS", 5),
-		ClaimTimeout:       time.Duration(number("CLAIM_TIMEOUT_SECONDS", 600)) * time.Second,
+		ClaimTimeout:       time.Duration(number("CLAIM_TIMEOUT_SECONDS", 1200)) * time.Second,
 		FFmpegPath:         text("FFMPEG_PATH", "ffmpeg"),
 		FFprobePath:        text("FFPROBE_PATH", "ffprobe"),
 		WorkDir:            text("WORK_DIR", ""),
@@ -122,6 +127,10 @@ func Load() (Config, error) {
 	}
 	if cfg.MaxAttempts < 1 {
 		problems = append(problems, "MAX_ATTEMPTS must be at least 1")
+	}
+	if cfg.ClaimTimeout <= FileTimeout {
+		problems = append(problems, fmt.Sprintf("CLAIM_TIMEOUT_SECONDS must be more than %d (the longest a file is worked on)",
+			int(FileTimeout.Seconds())))
 	}
 	if cfg.MaxUploadMB < 1 {
 		problems = append(problems, "MAX_UPLOAD_MB must be at least 1")

@@ -35,8 +35,6 @@ const (
 	ReasonGaveUp     = "The file could not be processed"
 )
 
-const perFileTimeout = 15 * time.Minute
-
 // Timing says how patient the processor is. The zero value means the defaults.
 type Timing struct {
 	// IdlePoll is how often an idle worker looks for files it was not told about
@@ -133,7 +131,9 @@ func (p *Processor) work(ctx context.Context) {
 		switch {
 		case err == nil:
 			// Not cancelled with ctx: a file that was started is finished.
-			fileCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), perFileTimeout)
+			// FileTimeout is shorter than the claim (the config makes sure), so no other worker
+			// takes the file while this one still works on it.
+			fileCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), config.FileTimeout)
 			p.handle(fileCtx, media)
 			cancel()
 			p.Wake() // there may be more; let an idle worker look too
@@ -169,6 +169,10 @@ func (p *Processor) handle(ctx context.Context, media store.Media) {
 	switch {
 	case err == nil:
 		ready, err := p.store.MarkReady(ctx, media.ID, result)
+		if errors.Is(err, store.ErrNotFound) {
+			p.abandon(ctx, log, media, result)
+			return
+		}
 		if err != nil {
 			p.retryLater(ctx, log, media, err)
 			return
@@ -262,11 +266,38 @@ func (p *Processor) convert(ctx context.Context, media store.Media) (store.Resul
 func (p *Processor) fail(ctx context.Context, log *slog.Logger, media store.Media, code, reason string, cause error) {
 	log.Error("failed", "code", code, "reason", reason, "error", cause)
 	failed, err := p.store.MarkFailed(ctx, media.ID, code, reason)
+	if errors.Is(err, store.ErrNotFound) {
+		// Deleted, or finished by another worker, while this one worked on it. Nothing to
+		// record or retry; a failed conversion stored nothing to clean up.
+		log.Info("the file was deleted or finished elsewhere; the failure is not recorded")
+		return
+	}
 	if err != nil {
 		log.Error("could not record the failure; it will be tried again", "error", err)
 		return
 	}
 	p.publishOutcome(ctx, failed)
+}
+
+// abandon is for a conversion whose file is no longer waiting for it: there is nothing to
+// retry. When the file was deleted meanwhile, what was made from it is removed, as nothing
+// points at it any more. When it is still there another worker finished it first, and the
+// objects under the same keys are that worker's, so they stay.
+func (p *Processor) abandon(ctx context.Context, log *slog.Logger, media store.Media, result store.Result) {
+	if _, err := p.store.Get(ctx, media.ID); !errors.Is(err, store.ErrNotFound) {
+		if err != nil {
+			log.Warn("the file is no longer waiting, and could not be looked up; its playback copy and peaks are kept", "error", err)
+			return
+		}
+		log.Info("the file was finished by another worker; this conversion is dropped")
+		return
+	}
+	for _, object := range [][2]string{{p.cfg.BucketPlayback, result.PlaybackKey}, {p.cfg.BucketPeaks, result.PeaksKey}} {
+		if err := p.objects.Remove(ctx, object[0], object[1]); err != nil {
+			log.Warn("could not remove an object of a file deleted during conversion", "bucket", object[0], "key", object[1], "error", err)
+		}
+	}
+	log.Info("the file was deleted during conversion; removed its playback copy and peaks")
 }
 
 // retryLater gives the file back. Each attempt waits longer than the one before.

@@ -100,8 +100,11 @@ func lastLine(text string) string {
 
 // Probe reads what the first audio stream of a file is.
 func (t Tools) Probe(ctx context.Context, path string) (Info, error) {
+	// The file is an untrusted upload: only local files may be opened, so a playlist or
+	// reference inside it cannot make the tool reach the network or other protocols.
 	out, err := run(ctx, t.FFprobe, "-v", "error", "-select_streams", "a:0",
-		"-show_entries", "stream=codec_name,channels,sample_rate:format=duration,format_name", "-of", "json", path)
+		"-show_entries", "stream=codec_name,channels,sample_rate:format=duration,format_name", "-of", "json",
+		"-protocol_whitelist", "file", path)
 	if err != nil {
 		return Info{}, err
 	}
@@ -134,7 +137,8 @@ func (t Tools) Probe(ctx context.Context, path string) (Info, error) {
 // the waveform. When playbackPath is not empty it also writes an MP3 copy for browsers, in
 // the same pass.
 func (t Tools) Decode(ctx context.Context, source, pcmPath, playbackPath string) error {
-	args := []string{"-nostdin", "-v", "error", "-y", "-i", source,
+	// -protocol_whitelist is an input option, so it comes before -i: see Probe.
+	args := []string{"-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file", "-i", source,
 		"-map", "0:a:0", "-ac", "1", "-ar", strconv.Itoa(SampleRate), "-f", "s16le", pcmPath}
 	if playbackPath != "" {
 		// Speech at telephone quality: a variable bit rate of about 50 kbit/s per channel is plenty.

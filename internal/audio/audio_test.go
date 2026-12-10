@@ -6,9 +6,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/likho-ai/likho-media/internal/audio"
@@ -140,6 +144,43 @@ func TestAFileThatIsNotAudioIsUnreadable(t *testing.T) {
 	}
 	if _, err := tools.Probe(context.Background(), path); !errors.Is(err, audio.ErrUnreadable) {
 		t.Fatalf("got %v, want ErrUnreadable", err)
+	}
+}
+
+func TestAnUploadCannotMakeTheToolsReachTheNetwork(t *testing.T) {
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe is not installed")
+	}
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg is not installed")
+	}
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, nil)
+	}))
+	defer server.Close()
+
+	// A playlist uploaded as a recording, pointing at an address only the server can reach.
+	// Recent FFmpeg builds refuse this by themselves as well; -protocol_whitelist file makes
+	// it hold whichever FFmpeg the image installs.
+	folder := t.TempDir()
+	playlist := filepath.Join(folder, "call.m3u8")
+	body := "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n" + server.URL + "/segment.ts\n#EXT-X-ENDLIST\n"
+	if err := os.WriteFile(playlist, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tools := audio.Tools{FFmpeg: ffmpeg, FFprobe: ffprobe}
+	if _, err := tools.Probe(context.Background(), playlist); !errors.Is(err, audio.ErrUnreadable) {
+		t.Errorf("probe: got %v, want ErrUnreadable", err)
+	}
+	if err := tools.Decode(context.Background(), playlist, filepath.Join(folder, "audio.pcm"), ""); !errors.Is(err, audio.ErrUnreadable) {
+		t.Errorf("decode: got %v, want ErrUnreadable", err)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("the tools made %d requests on behalf of an upload, want none", n)
 	}
 }
 

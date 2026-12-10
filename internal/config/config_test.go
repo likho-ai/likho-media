@@ -53,6 +53,24 @@ func TestProblemsAreReportedTogether(t *testing.T) {
 	}
 }
 
+func TestAFileIsNotClaimedAgainWhileItIsWorkedOn(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ClaimTimeout <= FileTimeout {
+		t.Fatalf("default claim timeout %s is not longer than the time a file is worked on (%s)", cfg.ClaimTimeout, FileTimeout)
+	}
+	t.Setenv("CLAIM_TIMEOUT_SECONDS", "600")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "CLAIM_TIMEOUT_SECONDS") {
+		t.Fatalf("a claim of 10 minutes with files worked on for 15: got %v, want CLAIM_TIMEOUT_SECONDS refused", err)
+	}
+	t.Setenv("CLAIM_TIMEOUT_SECONDS", "1000")
+	if _, err := Load(); err != nil {
+		t.Fatalf("a claim longer than the file timeout: %v", err)
+	}
+}
+
 func TestProductionWithItsOwnSecretIsAccepted(t *testing.T) {
 	t.Setenv("LIKHO_ENV", "production")
 	t.Setenv("LINK_SECRET", "a-long-random-value")
